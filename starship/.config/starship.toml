@@ -1,0 +1,44 @@
+"$schema" = "https://starship.rs/config-schema.json"
+
+add_newline = true
+
+format = """
+$directory\
+$git_branch\
+$git_status
+$character
+"""
+
+right_format = "$cmd_duration"
+
+[directory]
+style = "bold cyan"
+format = "[$path]($style) "
+
+[git_branch]
+style = "bold purple"
+format = "[$branch]($style) "
+
+[git_status]
+style      = "bold purple"
+format     = '([\[ $all_status$ahead_behind\]]($style) )'
+staged     = "[+${count}](bright-green) "
+modified   = "[!${count}](bright-yellow) "
+renamed    = "[»${count}](bright-blue) "
+deleted    = "[-${count}](red) "
+untracked  = "[?${count}](bright-red) "
+stashed    = "[≡${count}](purple) "
+conflicted = "[≠${count}](bold red) "
+
+ahead      = "[⇡${count}](bright-green) "
+behind     = "[⇣${count}](bright-red) "
+diverged   = "[⇕⇡${ahead_count}⇣${behind_count}](bright-purple) "
+
+[character]
+success_symbol = "[ ](bold green)"
+error_symbol   = "[ ](bold red)"
+vimcmd_symbol  = "[ ](bold yellow)"
+
+[cmd_duration]
+min_time = 500
+format = "[◄ $duration](italic bright-white)"
