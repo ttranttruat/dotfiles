@@ -28,8 +28,6 @@ local mode_names = {
 	t       = "Ter",
 }
 
-local visual_modes = { v = true, V = true, ["\22"] = true }
-
 local function clear_statusline_bg()
 	for _, group in ipairs({ "StatusLine", "StatusLineNC" }) do
 		local hl = vim.api.nvim_get_hl(0, { name = group, link = false })
@@ -64,14 +62,9 @@ local function setup_lualine()
 				{
 					"diff",
 					symbols = { added = "+", modified = "~", removed = "-" },
-					diff_color = {
-						added    = { fg = "#a7c080" },
-						modified = { fg = "#7fbbb3" },
-						removed  = { fg = "#e67e80" },
-					},
 				},
 			},
-			lualine_x = {	
+			lualine_x = {
 				{
 					"diagnostics",
 					sources = { "nvim_diagnostic" },
@@ -80,7 +73,17 @@ local function setup_lualine()
 					colored = true,
 				},
 			},
-			lualine_y = {},
+			lualine_y = {
+				{
+					'lsp_status',
+					symbols = {
+						spinner = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' },
+						done = '✓',
+					},
+					ignore_lsp = {},
+					show_name = true
+				}
+			},
 			lualine_z = { "location" },
 		},
 		inactive_sections = {
