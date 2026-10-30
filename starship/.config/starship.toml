@@ -41,4 +41,4 @@ vimcmd_symbol  = "[ ](bold yellow)"
 
 [cmd_duration]
 min_time = 500
-format = "[◄ $duration](italic bright-white)"
+format = "[◄ $duration](bright-white)"
