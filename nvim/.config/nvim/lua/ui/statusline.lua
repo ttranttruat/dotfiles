@@ -8,9 +8,9 @@
 ---
 --- Features
 ---   * Fully transparent background (StatusLine / StatusLineNC bg cleared).
----   * Mode label coloured per mode. Colours come from highlight groups of the
----     active colorscheme, from explicit hex values, or from a built-in preset
----     (`preset = "everforest"`).
+---   * No colour is declared here. Every colour is read from highlight groups
+---     of the ACTIVE COLORSCHEME (see "Colours" below), so the statusline
+---     follows whatever theme you load and changes with `:colorscheme`.
 ---   * Git diff counts from gitsigns.nvim or mini.diff if present (optional);
 ---     the component is hidden when neither is available.
 ---   * Diagnostics from vim.diagnostic (no plugin needed).
@@ -20,27 +20,33 @@
 ---   * Error-proof: render() is wrapped in pcall, so a bug can never make
 ---     Neovim disable the 'statusline' option.
 ---   * Redraws on mode changes, command-line enter/leave, diagnostics and
----     git-sign updates; highlights are re-applied on every `:colorscheme`.
+---     git-sign updates; colours are re-read on every `:colorscheme`.
 ---
 --- Installation
 ---   Place this file at:  ~/.config/nvim/lua/ui/statusline.lua
----   Then, in init.lua (after the colorscheme has been loaded):
+---   Then, in init.lua:
 ---
----       require("ui.statusline").setup({ preset = "everforest" })
+---       require("ui.statusline").setup()
+---
+---   The colorscheme may be loaded before or after setup(): colours are
+---   (re)computed whenever a colorscheme is applied.
 ---
 --- Options (all optional)
 ---
 ---       require("ui.statusline").setup({
----         preset = "everforest",    -- or nil to derive colours from highlight groups
 ---         globalstatus = true,
 ---         set_options = true,       -- set laststatus / showmode for you
----         mode_colors = {           -- overrides; each value is one of:
----           Normal = "#a7c080",     --   a hex colour
----           Insert = "String",      --   a highlight group name (fg is used)
----           Visual = { "Error", "ErrorMsg" }, -- a list: first group with an fg wins
----         },
 ---         symbols = { modified = "[+]", readonly = "[RO]", unnamed = "[No Name]" },
 ---       })
+---
+--- Colours
+---   Each statusline highlight group takes its foreground from the first group
+---   of its chain (in `palette` below) that the colorscheme defines with a
+---   foreground colour. The background is always transparent.
+---   Mode labels use the diagnostic palette, which nearly every colorscheme
+---   defines consistently: green (ok), blue (info), red (error), yellow (warn),
+---   cyan (hint). To get different colours, change the colorscheme, or edit the
+---   chains in `palette`.
 ---
 --- Highlight groups created
 ---   StlMode<Kind>  (Normal, Insert, Visual, Replace, Command, Select, Terminal, Unknown)
@@ -52,42 +58,13 @@ local M = {}
 -- Configuration
 -- ─────────────────────────────────────────────────────────────────────────────
 
---- Built-in colour presets (approximate values of the everforest palette).
-M.presets = {
-	everforest = {
-		Normal = "#a7c080",
-		Insert = "#d3c6aa",
-		Visual = "#e67e80",
-		Replace = "#e69875",
-		Command = "#dbbc7f",
-		Select = "#d699b6",
-		Terminal = "#83c092",
-		Unknown = "#859289",
-	},
-}
-
 ---@class StatuslineOpts
----@field preset? string
 ---@field globalstatus boolean
 ---@field set_options boolean
----@field mode_colors table<string, string|string[]>
 ---@field symbols table<string, string>
 local defaults = {
-	preset = nil,
 	globalstatus = true,
 	set_options = true,
-
-	-- Fallback chains of highlight groups: the first group that has a foreground wins.
-	mode_colors = {
-		Normal = { "DiagnosticOk", "String" },
-		Insert = { "DiagnosticInfo", "Function" },
-		Visual = { "DiagnosticError", "Error" },
-		Replace = { "DiagnosticWarn", "WarningMsg" },
-		Command = { "DiagnosticHint", "Special" },
-		Select = { "DiagnosticHint", "Special" },
-		Terminal = { "DiagnosticOk", "String" },
-		Unknown = { "Comment" },
-	},
 
 	symbols = {
 		modified = "[+]",
@@ -102,7 +79,38 @@ local defaults = {
 
 local config = vim.deepcopy(defaults)
 
+--- Where each colour comes from: a chain of highlight groups of the active
+--- colorscheme. The first group with a foreground colour wins; if none has one,
+--- the foreground of `Normal` is used.
+---@type table<string, string[]>
+local palette = {
+	-- Mode label, one entry per mode kind (see `mode_info`)
+	StlModeNormal = { "DiagnosticOk", "String" },
+	StlModeInsert = { "DiagnosticInfo", "Function" },
+	StlModeVisual = { "DiagnosticError", "Error" },
+	StlModeReplace = { "DiagnosticWarn", "WarningMsg" },
+	StlModeCommand = { "DiagnosticHint", "Special" },
+	StlModeSelect = { "DiagnosticHint", "Special" },
+	StlModeTerminal = { "DiagnosticOk", "String" },
+	StlModeUnknown = { "Comment" },
+
+	-- Plain text
+	StlText = { "StatusLine", "Normal" },
+	StlTextNC = { "StatusLineNC", "Comment" },
+
+	-- Git diff
+	StlAdded = { "Added", "diffAdded", "GitSignsAdd" },
+	StlChanged = { "Changed", "diffChanged", "GitSignsChange" },
+	StlRemoved = { "Removed", "diffRemoved", "GitSignsDelete" },
+
+	-- Diagnostics
+	StlWarn = { "DiagnosticWarn", "WarningMsg" },
+	StlError = { "DiagnosticError", "ErrorMsg" },
+	StlInfo = { "DiagnosticInfo", "Normal" },
+}
+
 --- First character of `mode()` -> { label, colour kind }.
+--- The colour kind selects the `StlMode<Kind>` group.
 --- "\22" is CTRL-V (blockwise visual), "\19" is CTRL-S (blockwise select).
 local mode_info = {
 	n = { "Nor", "Normal" },
@@ -125,22 +133,12 @@ local error_reported = false
 -- Highlights
 -- ─────────────────────────────────────────────────────────────────────────────
 
---- Resolve a colour spec to an integer RGB value, or nil.
---- A spec is a number, a "#rrggbb" string, a highlight group name,
---- or a list of group names (first one with a foreground wins).
----@param spec number|string|string[]|nil
+--- Foreground colour of the first group in `groups` that has one, or nil.
+--- Links are resolved, so groups that only link to another group work.
+---@param groups string[]
 ---@return integer|nil
-local function resolve_color(spec)
-	if type(spec) == "number" then
-		return spec
-	end
-	if type(spec) == "string" then
-		if spec:sub(1, 1) == "#" then
-			return tonumber(spec:sub(2), 16)
-		end
-		spec = { spec }
-	end
-	for _, group in ipairs(spec or {}) do
+local function fg_from(groups)
+	for _, group in ipairs(groups) do
 		local ok, hl = pcall(vim.api.nvim_get_hl, 0, { name = group, link = false })
 		if ok and hl.fg then
 			return hl.fg
@@ -159,31 +157,19 @@ local function clear_statusline_bg()
 	end
 end
 
---- Define every highlight group used by the statusline (all with bg = NONE).
+--- (Re)define every highlight group from the current colorscheme (all bg = NONE).
 local function apply_highlights()
 	clear_statusline_bg()
 
-	local fallback = resolve_color("Normal")
+	local fallback = fg_from({ "Normal" })
 
-	local function define(name, spec, extra)
-		local hl = vim.tbl_extend("force", { fg = resolve_color(spec) or fallback, bg = "NONE" }, extra or {})
-		vim.api.nvim_set_hl(0, name, hl)
+	for name, groups in pairs(palette) do
+		vim.api.nvim_set_hl(0, name, {
+			fg = fg_from(groups) or fallback,
+			bg = "NONE",
+			bold = name:find("^StlMode") ~= nil or nil, -- only the mode label is bold
+		})
 	end
-
-	for kind, spec in pairs(config.mode_colors) do
-		define("StlMode" .. kind, spec, { bold = true })
-	end
-
-	define("StlText", { "StatusLine", "Normal" })
-	define("StlTextNC", { "StatusLineNC", "Comment" })
-
-	define("StlAdded", { "Added", "diffAdded", "GitSignsAdd" })
-	define("StlChanged", { "Changed", "diffChanged", "GitSignsChange" })
-	define("StlRemoved", { "Removed", "diffRemoved", "GitSignsDelete" })
-
-	define("StlWarn", { "DiagnosticWarn", "WarningMsg" })
-	define("StlError", { "DiagnosticError", "ErrorMsg" })
-	define("StlInfo", { "DiagnosticInfo", "Normal" })
 end
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -342,37 +328,18 @@ end
 -- Setup
 -- ─────────────────────────────────────────────────────────────────────────────
 
---- Merge options. `mode_colors` is merged key by key (not deep-merged), because
---- its values may be lists, and list merging is not what we want here.
----@param opts? StatuslineOpts
-local function build_config(opts)
-	opts = opts or {}
-
-	local rest = vim.tbl_extend("force", {}, opts)
-	rest.mode_colors = nil
-	local cfg = vim.tbl_deep_extend("force", defaults, rest)
-
-	cfg.mode_colors = vim.deepcopy(defaults.mode_colors)
-	local preset = opts.preset and M.presets[opts.preset]
-	for _, source in ipairs({ preset or {}, opts.mode_colors or {} }) do
-		for kind, spec in pairs(source) do
-			cfg.mode_colors[kind] = spec
-		end
-	end
-	return cfg
-end
-
 ---@param opts? StatuslineOpts
 function M.setup(opts)
-	config = build_config(opts)
+	config = vim.tbl_deep_extend("force", defaults, opts or {})
 	error_reported = false
 
 	apply_highlights()
 
 	local group = vim.api.nvim_create_augroup("ui_statusline", { clear = true })
 
-	-- Re-apply after the colorscheme changes. A second, scheduled pass runs after
-	-- any other ColorScheme autocmds, which could otherwise restore StatusLine's bg.
+	-- Re-read the colours whenever a colorscheme is applied. A second, scheduled
+	-- pass runs after any other ColorScheme autocmds, which could otherwise
+	-- restore StatusLine's background.
 	vim.api.nvim_create_autocmd("ColorScheme", {
 		group = group,
 		callback = function()
@@ -384,15 +351,12 @@ function M.setup(opts)
 	-- Redraw on events that do not always trigger a statusline redraw by themselves.
 	-- While the command line is active the screen is not redrawn automatically,
 	-- so CmdlineEnter / CmdlineLeave are needed for the "Cmd" mode label.
-	vim.api.nvim_create_autocmd(
-		{ "ModeChanged", "CmdlineEnter", "CmdlineLeave", "DiagnosticChanged" },
-		{
-			group = group,
-			callback = function()
-				pcall(vim.cmd, "redrawstatus")
-			end,
-		}
-	)
+	vim.api.nvim_create_autocmd({ "ModeChanged", "CmdlineEnter", "CmdlineLeave", "DiagnosticChanged" }, {
+		group = group,
+		callback = function()
+			pcall(vim.cmd, "redrawstatus")
+		end,
+	})
 	vim.api.nvim_create_autocmd("User", {
 		group = group,
 		pattern = { "GitSignsUpdate", "MiniDiffUpdated" }, -- harmless if the plugins are absent
