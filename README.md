@@ -34,11 +34,11 @@ distro khác.
 
 ```sh
 # 1. Công cụ
-sudo apt install git stow zsh eza fzf zsh-autosuggestions zsh-syntax-highlighting
+sudo <packaged manager> install git stow neovim zsh eza fzf zsh-autosuggestions zsh-syntax-highlighting
 #    + starship (https://starship.rs), Neovim 0.12+, và một Nerd Font đặt làm font của terminal
 
 # 2. Dotfiles
-git clone <url-repo-này> ~/dotfiles
+git clone <url-repo-này> ~/.dotfiles
 cd ~/dotfiles
 mkdir -p ~/.config                 # quan trọng, xem "Lưu ý khi dùng Stow"
 stow -t ~ zsh starship nvim
