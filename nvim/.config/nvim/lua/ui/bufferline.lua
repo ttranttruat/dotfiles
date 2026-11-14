@@ -1,86 +1,17 @@
---- lua/ui/bufferline.lua
----
---- A native, dependency-free bufferline for Neovim (0.10+).
----
---- Features
----   * Clickable tabs: left click switches buffer, middle click closes it.
----   * Clickable close button (✕).
----   * Safe close: never closes a split window, refuses to close modified buffers.
----   * Disambiguates duplicate names by adding parent directories until unique.
----   * Sticky horizontal scrolling when buffers do not fit: the view only moves
----     when the current buffer leaves it, with ‹ › overflow indicators.
----   * Shows a "N/M" tabpage indicator when more than one tabpage exists.
----   * Auto-hides when there is only one listed buffer and one tabpage.
----   * Error-proof: render() is wrapped in pcall, so a bug can never make
----     Neovim disable the 'tabline' option.
----   * Highlights survive `:colorscheme` changes and can be overridden by themes.
----
---- Installation
----   Place this file at:  ~/.config/nvim/lua/ui/bufferline.lua
----   Then, in init.lua (after the colorscheme has been loaded):
----
----       require("ui.bufferline").setup()
----
---- Options (all optional)
----
----       require("ui.bufferline").setup({
----         hide_when_single = true,  -- hide tabline when <= 1 buffer and 1 tabpage
----         modified_icon = "●",
----         close_icon = "✕",
----       })
----
---- Keymaps: none are defined here (a UI module should not own global keys).
---- `<leader>bd` (safe close) is mapped in lua/config/keymaps.lua; Neovim 0.11+
---- already ships `]b` / `[b` for next / previous buffer.
----
---- Public API
----   require("ui.bufferline").close(bufnr?)   safe close
----   require("ui.bufferline").switch(bufnr)
----
---- Highlight groups (linked to built-in groups by default)
----   BufLineActive -> PmenuSel     BufLineInactive -> StatusLineNC
----   BufLineFill   -> Normal       BufLineTab      -> TabLineSel
----
---- Design notes
----   * Click handling uses ONE global function, `UiBufferlineClick`, because the
----     tabline `%@func@` click syntax is only guaranteed to work with plain
----     global function names. The clicked buffer and the clicked part (tab or
----     close button) are encoded in the click id: bufnr * 2 + (0 tab | 1 close).
----   * The tabline expression itself uses `v:lua.require'...'`, which is the
----     documented form for expressions (see :h v:lua).
+local util = require("config.util")
+local symbols = require("config.symbols")
 
 local M = {}
 
--- ─────────────────────────────────────────────────────────────────────────────
--- Configuration & state
--- ─────────────────────────────────────────────────────────────────────────────
-
----@class BufferlineOpts
----@field hide_when_single boolean
----@field modified_icon string
----@field close_icon string
-local defaults = {
-	hide_when_single = true,
-	modified_icon = "●",
-	close_icon = "✕",
-}
-
-local config = vim.deepcopy(defaults)
-
 local state = {
-	anchor_buf = nil, -- last known *listed* current buffer (stable across special buffers)
-	first = 1, -- index of the first visible tab when scrolling
-	error_reported = false,
+	anchor_buf = nil, -- last listed current buffer: stable while special buffers are current
+	first = 1, -- index of the first visible tab
 }
 
---- Columns used by the two overflow indicators: " ‹ " (3) + "› " (2).
+-- Columns used by the overflow indicators: " ‹ " (3) + "› " (2).
 local INDICATOR_COLS = 5
 
--- ─────────────────────────────────────────────────────────────────────────────
--- Highlights
--- ─────────────────────────────────────────────────────────────────────────────
-
---- `default = true` lets a colorscheme define these groups itself and win.
+-- `default = true` lets a colorscheme define these groups itself and win.
 local function apply_highlights()
 	local set = vim.api.nvim_set_hl
 	set(0, "BufLineActive", { link = "PmenuSel", default = true })
@@ -89,11 +20,6 @@ local function apply_highlights()
 	set(0, "BufLineTab", { link = "TabLineSel", default = true })
 end
 
--- ─────────────────────────────────────────────────────────────────────────────
--- Buffer actions
--- ─────────────────────────────────────────────────────────────────────────────
-
---- Valid, listed buffer numbers.
 ---@return integer[]
 local function listed_buffers()
 	return vim.tbl_filter(function(b)
@@ -101,19 +27,10 @@ local function listed_buffers()
 	end, vim.api.nvim_list_bufs())
 end
 
----@param bufnr integer
-function M.switch(bufnr)
-	if vim.api.nvim_buf_is_valid(bufnr) then
-		vim.api.nvim_set_current_buf(bufnr)
-	end
-end
-
---- Close a buffer without closing any window that displays it.
----
---- A plain `:bdelete` closes every other window showing the buffer. To avoid
---- that, each (non-floating) window showing `bufnr` is first switched to a
---- neighbouring listed buffer. Modified buffers are never closed.
----@param bufnr? integer  Defaults to the current buffer (nil / 0).
+-- A plain `:bdelete` also closes every other window showing the buffer, so each
+-- non-floating window showing it is first switched to a neighbouring listed
+-- buffer. Modified buffers are never closed.
+---@param bufnr? integer  Defaults to the current buffer.
 function M.close(bufnr)
 	if not bufnr or bufnr == 0 then
 		bufnr = vim.api.nvim_get_current_buf()
@@ -127,7 +44,6 @@ function M.close(bufnr)
 		return
 	end
 
-	-- Replacement: the next listed buffer, else the previous one.
 	local bufs, idx = listed_buffers(), nil
 	for i, b in ipairs(bufs) do
 		if b == bufnr then
@@ -139,7 +55,7 @@ function M.close(bufnr)
 
 	if replacement then
 		for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
-			if vim.api.nvim_win_get_config(win).relative == "" then -- skip floating windows
+			if vim.api.nvim_win_get_config(win).relative == "" then
 				pcall(vim.api.nvim_win_set_buf, win, replacement)
 			end
 		end
@@ -147,74 +63,39 @@ function M.close(bufnr)
 
 	local ok, err = pcall(vim.cmd, "bdelete " .. bufnr)
 	if not ok then
-		-- Report the real reason (e.g. a running terminal job), not a guess.
 		vim.notify(tostring(err), vim.log.levels.WARN)
 	end
 end
 
--- ─────────────────────────────────────────────────────────────────────────────
--- Click handling
--- ─────────────────────────────────────────────────────────────────────────────
+-- Global because the tabline %@func@ click syntax only reliably takes plain
+-- global function names. Signature fixed by Neovim: (minwid, clicks, button, modifiers).
+-- `id` is bufnr * 2 for the tab and bufnr * 2 + 1 for its close button.
+function _G.UiBufferlineClick(id, _, button)
+	local bufnr, on_close_button = math.floor(id / 2), id % 2 == 1
 
----@param bufnr integer
----@param button string  "l" | "m" | "r"
-function M.click_tab(bufnr, button)
-	if button == "l" then
-		M.switch(bufnr)
+	if on_close_button then
+		if button == "l" then
+			M.close(bufnr)
+		end
+	elseif button == "l" then
+		if vim.api.nvim_buf_is_valid(bufnr) then
+			vim.api.nvim_set_current_buf(bufnr)
+		end
 	elseif button == "m" then
 		M.close(bufnr)
 	end
 end
 
----@param bufnr integer
----@param button string
-function M.click_close(bufnr, button)
-	if button == "l" then
-		M.close(bufnr)
-	end
-end
-
---- The single global entry point used by the tabline's %@...@ regions.
---- Signature is fixed by Neovim: (minwid, clicks, button, modifiers).
---- `minwid` is the click id: bufnr * 2 (tab) or bufnr * 2 + 1 (close button).
----@param id integer
----@param button string
-function _G.UiBufferlineClick(id, _, button)
-	local bufnr, kind = math.floor(id / 2), id % 2
-	if kind == 0 then
-		M.click_tab(bufnr, button)
-	else
-		M.click_close(bufnr, button)
-	end
-end
-
--- ─────────────────────────────────────────────────────────────────────────────
--- Labels
--- ─────────────────────────────────────────────────────────────────────────────
-
---- Split a buffer path into segments (URI scheme and trailing slashes removed).
----@param path string
----@return string[]
 local function path_segments(path)
-	path = path:gsub("^%w+://", ""):gsub("/+$", "")
 	local segs = {}
-	for seg in path:gmatch("[^/]+") do
+	for seg in util.strip_scheme(path):gmatch("[^/]+") do
 		segs[#segs + 1] = seg
 	end
 	return segs
 end
 
---- Escape `%` so the tabline does not interpret file names as format codes.
----@param s string
----@return string
-local function escape(s)
-	return (s:gsub("%%", "%%%%"))
-end
-
---- Build unique labels: start with the basename and keep prepending parent
---- directories to the entries that still collide, until all are unique.
----@param bufs integer[]
----@return string[]
+-- Start with the basename and keep prepending parent directories to the
+-- entries that still collide, until all labels are unique.
 local function build_labels(bufs)
 	local segs, depth, labels = {}, {}, {}
 	for i, b in ipairs(bufs) do
@@ -225,7 +106,7 @@ local function build_labels(bufs)
 	local function label(i)
 		local s = segs[i]
 		if #s == 0 then
-			return "[No Name]"
+			return symbols.unnamed
 		end
 		return table.concat(s, "/", math.max(1, #s - depth[i] + 1), #s)
 	end
@@ -254,11 +135,7 @@ local function build_labels(bufs)
 	return labels
 end
 
--- ─────────────────────────────────────────────────────────────────────────────
--- Viewport (sticky scrolling)
--- ─────────────────────────────────────────────────────────────────────────────
-
---- Last tab index that fits when starting at `first`. Always includes `first`.
+-- Last tab index that fits when starting at `first` (always includes `first`).
 local function fit_right(widths, first, total)
 	local used, last = 0, first - 1
 	for i = first, #widths do
@@ -271,7 +148,7 @@ local function fit_right(widths, first, total)
 	return last
 end
 
---- First tab index that fits when ending at `last`. Always includes `last`.
+-- First tab index that fits when ending at `last` (always includes `last`).
 local function fit_left(widths, last, total)
 	local used, first = 0, last + 1
 	for i = last, 1, -1 do
@@ -284,12 +161,8 @@ local function fit_left(widths, last, total)
 	return first
 end
 
---- Choose the visible range [first, last].
---- The previous `first` is kept unless the anchor tab has left the view, so the
---- tabs do not jump around while you switch buffers.
----@param widths integer[]
----@param anchor integer  Index of the current buffer's tab
----@param available integer  Columns available for tabs
+-- The previous `first` is kept until the anchor tab leaves the view, so tabs do
+-- not jump around while switching buffers.
 ---@return integer first, integer last
 local function compute_view(widths, anchor, available)
 	local n, sum = #widths, 0
@@ -322,24 +195,15 @@ local function compute_view(widths, anchor, available)
 	return first, last
 end
 
--- ─────────────────────────────────────────────────────────────────────────────
--- Rendering
--- ─────────────────────────────────────────────────────────────────────────────
-
----@return string
 local function render_impl()
 	local bufs = listed_buffers()
 	if #bufs == 0 then
 		return ""
 	end
 
-	-- Resolve the anchor by buffer number, so it survives index shifts and
-	-- non-listed current buffers (help, quickfix, ...).
 	local cur_buf = vim.api.nvim_get_current_buf()
-	for _, b in ipairs(bufs) do
-		if b == cur_buf then
-			state.anchor_buf = b
-		end
+	if vim.tbl_contains(bufs, cur_buf) then
+		state.anchor_buf = cur_buf
 	end
 	local anchor
 	for i, b in ipairs(bufs) do
@@ -351,23 +215,22 @@ local function render_impl()
 
 	local labels = build_labels(bufs)
 	local items, widths = {}, {}
-	local close_w = vim.fn.strdisplaywidth(config.close_icon)
+	local close_w = vim.fn.strdisplaywidth(symbols.close)
 
 	for i, b in ipairs(bufs) do
-		local modified = vim.bo[b].modified and (" " .. config.modified_icon) or ""
+		local modified = vim.bo[b].modified and (" " .. symbols.dot) or ""
 		local text = " " .. labels[i] .. modified .. " "
 		local hl = (b == cur_buf) and "%#BufLineActive#" or "%#BufLineInactive#"
 
 		items[i] = table.concat({
 			hl,
-			("%%%d@v:lua.UiBufferlineClick@%s%%X"):format(b * 2, escape(text)),
-			("%%%d@v:lua.UiBufferlineClick@%s %%X"):format(b * 2 + 1, config.close_icon),
+			("%%%d@v:lua.UiBufferlineClick@%s%%X"):format(b * 2, util.escape(text)),
+			("%%%d@v:lua.UiBufferlineClick@%s %%X"):format(b * 2 + 1, symbols.close),
 		})
 		-- label + close icon + its trailing space + separator space
 		widths[i] = vim.fn.strdisplaywidth(text) + close_w + 1 + 1
 	end
 
-	-- Right-aligned tabpage indicator (only when there are several tabpages).
 	local ntabs = vim.fn.tabpagenr("$")
 	local tab_text = ntabs > 1 and (" %d/%d "):format(vim.fn.tabpagenr(), ntabs) or ""
 
@@ -390,41 +253,15 @@ local function render_impl()
 	return table.concat(out) .. "%#BufLineFill#"
 end
 
---- Build the tabline string.
---- Used as: vim.o.tabline = "%!v:lua.require'ui.bufferline'.render()"
---- Wrapped in pcall: if the expression of 'tabline' errors, Neovim disables the
---- option; here an error degrades to an empty tabline and is reported once.
----@return string
-function M.render()
-	local ok, result = pcall(render_impl)
-	if ok then
-		return result
-	end
-	if not state.error_reported then
-		state.error_reported = true
-		vim.schedule(function()
-			vim.notify("ui.bufferline render error: " .. tostring(result), vim.log.levels.ERROR)
-		end)
-	end
-	return "%#BufLineFill#"
-end
+M.render = util.safe_render("ui.bufferline", render_impl, "%#BufLineFill#")
 
--- ─────────────────────────────────────────────────────────────────────────────
--- Setup
--- ─────────────────────────────────────────────────────────────────────────────
-
----@param opts? BufferlineOpts
-function M.setup(opts)
-	config = vim.tbl_deep_extend("force", defaults, opts or {})
-	state.error_reported = false
-
+function M.setup()
 	apply_highlights()
 
-	local group = vim.api.nvim_create_augroup("ui_bufferline", { clear = true })
+	local group = util.augroup("bufferline")
 
 	vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = apply_highlights })
 
-	-- Repaint the modified marker immediately when 'modified' flips.
 	vim.api.nvim_create_autocmd("BufModifiedSet", {
 		group = group,
 		callback = function()
@@ -432,26 +269,23 @@ function M.setup(opts)
 		end,
 	})
 
-	if config.hide_when_single then
-		local function update_visibility()
-			local show = #listed_buffers() > 1 or vim.fn.tabpagenr("$") > 1
-			local want = show and 2 or 0
-			if vim.o.showtabline ~= want then -- write only on change (avoids redundant redraws)
-				vim.o.showtabline = want
-			end
+	-- hide the tabline with a single listed buffer and a single tabpage
+	local function update_visibility()
+		local want = (#listed_buffers() > 1 or vim.fn.tabpagenr("$") > 1) and 2 or 0
+		if vim.o.showtabline ~= want then -- write only on change: avoids redundant redraws
+			vim.o.showtabline = want
 		end
-		vim.api.nvim_create_autocmd(
-			{ "VimEnter", "BufAdd", "BufDelete", "BufWipeout", "BufEnter", "TabNew", "TabClosed" },
-			{
-				group = group,
-				callback = function()
-					vim.schedule(update_visibility)
-				end,
-			}
-		)
-	else
-		vim.o.showtabline = 2
 	end
+
+	vim.api.nvim_create_autocmd(
+		{ "VimEnter", "BufAdd", "BufDelete", "BufWipeout", "BufEnter", "TabNew", "TabClosed" },
+		{
+			group = group,
+			callback = function()
+				vim.schedule(update_visibility)
+			end,
+		}
+	)
 
 	vim.o.tabline = "%!v:lua.require'ui.bufferline'.render()"
 end

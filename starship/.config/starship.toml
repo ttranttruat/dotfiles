@@ -1,7 +1,5 @@
 "$schema" = "https://starship.rs/config-schema.json"
 
-add_newline = true
-
 format = """
 $directory\
 $git_branch\
@@ -12,11 +10,9 @@ $character
 right_format = "$cmd_duration"
 
 [directory]
-style = "bold cyan"
 format = "[$path]($style) "
 
 [git_branch]
-style = "bold purple"
 format = "[$branch]($style) "
 
 [git_status]
