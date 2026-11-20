@@ -1,6 +1,3 @@
-local util = require("config.util")
-local symbols = require("config.symbols")
-
 local M = {}
 
 -- Keep statusline backgrounds transparent; derive foregrounds from the active colorscheme.
@@ -49,7 +46,7 @@ local function fg_from(groups)
 end
 
 local function apply_highlights()
-	local fallback = fg_from({ "Normal" })
+	local fallback = fg_from({ "Normal" })	
 	for name, groups in pairs(palette) do
 		vim.api.nvim_set_hl(0, name, {
 			fg = fg_from(groups) or fallback,
@@ -57,6 +54,10 @@ local function apply_highlights()
 			bold = name:match("^StlMode") ~= nil,
 		})
 	end
+end
+
+local function escape_statusline(text)
+	return (text:gsub("%%", "%%%%"))
 end
 
 local function highlighted(group, text)
@@ -68,8 +69,7 @@ local function separator()
 end
 
 local function mode_component()
-	local mode = vim.api.nvim_get_mode().mode:sub(1, 1)
-	local info = mode_info[mode]
+	local info = mode_info[vim.api.nvim_get_mode().mode:sub(1, 1)]
 	if not info then
 		return highlighted("StlModeUnknown", "●")
 	end
@@ -88,20 +88,17 @@ local function file_size(buf)
 	end
 
 	local value, unit = size, "b"
-	if size >= 1024 then
-		value, unit = size / 1024, "k"
-	end
 	if size >= 1024 * 1024 then
 		value, unit = size / (1024 * 1024), "m"
+	elseif size >= 1024 then
+		value, unit = size / 1024, "k"
 	end
 	return highlighted("StlMuted", ("%.1f%s"):format(value, unit))
 end
 
 local function filename_component(buf)
-	local name = util.strip_scheme(vim.api.nvim_buf_get_name(buf)):match("([^/]+)$") or ""
-	if name == "" then
-		name = symbols.unnamed
-	end
+	local name = vim.api.nvim_buf_get_name(buf):gsub("^%w+://", "")
+	name = name:match("([^/]+)$") or "[No Name]"
 
 	local flags = ""
 	if vim.bo[buf].modified then
@@ -110,7 +107,7 @@ local function filename_component(buf)
 	if vim.bo[buf].readonly or not vim.bo[buf].modifiable then
 		flags = flags .. " [RO]"
 	end
-	return highlighted("StlAccent", util.escape(name .. flags))
+	return highlighted("StlAccent", escape_statusline(name .. flags))
 end
 
 local function diagnostics_component(buf)
@@ -131,10 +128,10 @@ local function diagnostics_component(buf)
 	return table.concat(parts, " ")
 end
 
-local function location_component(winid)
+local function location_component(winid, buf)
 	local line = vim.api.nvim_win_get_cursor(winid)[1]
-	local total = math.max(vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(winid)), 1)
-	local column = vim.fn.virtcol({ winid, line, "$" })
+	local total = math.max(vim.api.nvim_buf_line_count(buf), 1)
+	local column = vim.fn.virtcol({ line, "$" }, winid)
 	local percent = math.floor((line / total) * 100)
 	return highlighted("StlMuted", ("%d:%d  %d%%"):format(line, column, percent))
 end
@@ -147,7 +144,7 @@ local function lsp_component(buf)
 	table.sort(clients, function(a, b)
 		return a.name < b.name
 	end)
-	return highlighted("StlInfo", "⚙ LSP: " .. util.escape(clients[1].name))
+	return highlighted("StlInfo", "⚙ LSP: " .. escape_statusline(clients[1].name))
 end
 
 local function fileformat_component(buf)
@@ -155,8 +152,7 @@ local function fileformat_component(buf)
 	if encoding == "" then
 		encoding = vim.o.encoding
 	end
-	local fileformat = vim.bo[buf].fileformat:upper()
-	return highlighted("StlMuted", encoding:upper() .. "  " .. fileformat)
+	return highlighted("StlMuted", encoding:upper() .. "  " .. vim.bo[buf].fileformat:upper())
 end
 
 local function git_component(buf)
@@ -167,7 +163,7 @@ local function git_component(buf)
 
 	local parts = {}
 	if status.head and status.head ~= "" then
-		parts[#parts + 1] = highlighted("StlAccent", "♬ " .. util.escape(status.head))
+		parts[#parts + 1] = highlighted("StlAccent", "♬ " .. escape_statusline(status.head))
 	end
 	for _, item in ipairs({
 		{ status.added, "StlAdded", "+" },
@@ -190,25 +186,37 @@ end
 local function render_impl()
 	local winid = vim.g.statusline_winid or vim.api.nvim_get_current_win()
 	local buf = vim.api.nvim_win_get_buf(winid)
-	local location = location_component(winid)
+	local location = location_component(winid, buf)
 
 	if winid ~= vim.api.nvim_get_current_win() then
 		return table.concat({ "%#StlMuted#", filename_component(buf), "%=", location, " " })
 	end
 
 	-- Keep related values together: filename and diagnostics; branch and working-tree diff.
-	local file_group = join_group({ file_size(buf), filename_component(buf), diagnostics_component(buf) })
-	local left = join_group({ mode_component(), file_group, location, lsp_component(buf) })
+	local file_group = join_group({ filename_component(buf), diagnostics_component(buf) })
+	local left = join_group({ mode_component(), file_size(buf), file_group, location, lsp_component(buf) })
 	local right = join_group({ fileformat_component(buf), git_component(buf) })
 	return table.concat({ "%<", left, "%=", right, " " })
 end
 
-M.render = util.safe_render("ui.statusline", render_impl, "%#StlText# %f%=%l:%c ")
+M.render = function()
+	local ok, result = pcall(render_impl)
+	if ok then
+		return result
+	end
+	if not M.reported_error then
+		M.reported_error = true
+		vim.schedule(function()
+			vim.notify("ui.statusline render error: " .. tostring(result), vim.log.levels.ERROR)
+		end)
+	end
+	return "%#StlText# %f%=%l:%c "
+end
 
 function M.setup()
 	apply_highlights()
 
-	local group = util.augroup("statusline")
+	local group = vim.api.nvim_create_augroup("user_statusline", { clear = true })
 	vim.api.nvim_create_autocmd("ColorScheme", {
 		group = group,
 		desc = "Refresh statusline colors from the active colorscheme",
