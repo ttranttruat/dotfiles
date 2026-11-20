@@ -46,7 +46,7 @@ local function fg_from(groups)
 end
 
 local function apply_highlights()
-	local fallback = fg_from({ "Normal" })	
+	local fallback = fg_from({ "Normal" })
 	for name, groups in pairs(palette) do
 		vim.api.nvim_set_hl(0, name, {
 			fg = fg_from(groups) or fallback,
@@ -129,9 +129,10 @@ local function diagnostics_component(buf)
 end
 
 local function location_component(winid, buf)
-	local line = vim.api.nvim_win_get_cursor(winid)[1]
+	local cursor = vim.api.nvim_win_get_cursor(winid)
+	local line = cursor[1]
+	local column = cursor[2] + 1
 	local total = math.max(vim.api.nvim_buf_line_count(buf), 1)
-	local column = vim.fn.virtcol({ line, "$" }, winid)
 	local percent = math.floor((line / total) * 100)
 	return highlighted("StlMuted", ("%d:%d  %d%%"):format(line, column, percent))
 end
